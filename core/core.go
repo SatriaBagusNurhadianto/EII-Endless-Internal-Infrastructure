@@ -48,10 +48,11 @@ const (
 	EventContextTruncated  EventType = "context_truncated"
 	EventRunCompleted      EventType = "run_completed"
 	EventError             EventType = "error"
+	EventUsage             EventType = "usage"
 )
 
 // Event is a single struct on purpose. ToolCall and Message are nil unless the
-// event carries them.
+// event carries them. Usage is nil unless a streaming provider reports it.
 type Event struct {
 	Type     EventType
 	Text     string
@@ -59,6 +60,7 @@ type Event struct {
 	Message  *Message
 	Err      error
 	Provider string
+	Usage    *Usage
 }
 
 // Request is a provider completion request.

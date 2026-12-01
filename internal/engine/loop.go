@@ -5,15 +5,23 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/SatriaBagusNurhadianto/EII-Endless-Internal-Infrastructure/core"
 	"github.com/SatriaBagusNurhadianto/EII-Endless-Internal-Infrastructure/memory"
+	"github.com/SatriaBagusNurhadianto/EII-Endless-Internal-Infrastructure/provider"
 	"github.com/SatriaBagusNurhadianto/EII-Endless-Internal-Infrastructure/tool"
 )
 
 // Run executes the agent loop. Writes through to History. `runMessages`
 // collects only this run's messages. On error it repairs any unanswered tool
 // calls and returns (nil, err).
+//
+// Event handler panics are recovered by emit and returned as an error; no
+// event handler panic is silently ignored. EventError is emitted once for a
+// terminal failure; EventRunCompleted once on success; a panic in the
+// EventError/EventRunCompleted handler is recovered and returned, with no
+// recursive event emission.
 func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult, err error) {
 	var transcript []core.Message
 	var runMessages []core.Message
@@ -26,6 +34,9 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 		}
 		if err != nil {
 			e.repair(ctx, pending, err)
+			if emitErr := e.emit(core.Event{Type: core.EventError, Err: err}); emitErr != nil {
+				err = emitErr
+			}
 		}
 	}()
 
@@ -49,7 +60,6 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 	}
 
 	providers := e.providers()
-	primaryCaps := providers[0].Capabilities()
 
 	state := core.LoopState{MaxIterations: e.deps.MaxIterations}
 	seenBatches := make(map[string]bool)
@@ -67,32 +77,35 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 			}
 		}
 
-		req, truncated, aerr := assemble(assembleRequest{
-			SystemPrompt: e.deps.SystemPrompt,
-			Transcript:   transcript,
-			MemoryItems:  memoryItems,
-			Tools:        e.deps.Tools,
-			MaxContext:   primaryCaps.MaxContext,
-			MaxTokens:    e.deps.MaxTokens,
-			Budget:       e.deps.ContextBudget,
-			Counter:      e.deps.Counter,
-			ToolCalling:  primaryCaps.ToolCalling,
-		})
-		if aerr != nil {
-			return nil, aerr
-		}
-		req.Model = e.deps.Model
-		req.MaxTokens = e.deps.MaxTokens
-
-		if truncated {
-			result.Truncated = true
-			if err := e.emit(core.Event{Type: core.EventContextTruncated}); err != nil {
+		buildReq := func(p provider.Provider) (*core.Request, error) {
+			caps := p.Capabilities()
+			req, truncated, err := assemble(assembleRequest{
+				SystemPrompt: e.deps.SystemPrompt,
+				Transcript:   transcript,
+				MemoryItems:  memoryItems,
+				Tools:        e.deps.Tools,
+				MaxContext:   caps.MaxContext,
+				MaxTokens:    e.deps.MaxTokens,
+				Budget:       e.deps.ContextBudget,
+				Counter:      e.deps.Counter,
+				ToolCalling:  caps.ToolCalling,
+			})
+			if err != nil {
 				return nil, err
 			}
+			req.Model = e.deps.Model
+			req.MaxTokens = e.deps.MaxTokens
+			if truncated {
+				result.Truncated = true
+				if err := e.emit(core.Event{Type: core.EventContextTruncated}); err != nil {
+					return nil, err
+				}
+			}
+			return req, nil
 		}
 
-		emitFn := func(ev core.Event) { _ = e.emit(ev) }
-		resp, cerr := call(ctx, providers, req, e.deps.Retry, emitFn)
+		emit := func(ev core.Event) error { return e.emit(ev) }
+		resp, cerr := call(ctx, providers, e.deps.Retry, emit, buildReq)
 		if cerr != nil {
 			return nil, cerr
 		}
@@ -107,7 +120,7 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 
 		calls := assistant.ToolCalls
 		if len(calls) == 0 {
-			return e.finish(result, transcript, runMessages, resp, state, false), nil
+			return e.finish(result, transcript, runMessages, resp, state, false)
 		}
 
 		sig := batchSignature(calls)
@@ -120,7 +133,9 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 
 		pending = append(pending[:0], calls...)
 		for _, c := range calls {
-			_ = e.emit(core.Event{Type: core.EventToolStarted, ToolCall: &c})
+			if err := e.emit(core.Event{Type: core.EventToolStarted, ToolCall: &c}); err != nil {
+				return nil, err
+			}
 
 			out, terr := e.executeTool(ctx, c)
 			if terr != nil {
@@ -133,18 +148,20 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 			runMessages = append(runMessages, msg)
 			e.appendToHistory(ctx, msg)
 
-			_ = e.emit(core.Event{Type: core.EventToolResult, ToolCall: &c, Text: out, Err: terr})
-
 			pending = removePending(pending, c.ID)
+
+			if err := e.emit(core.Event{Type: core.EventToolResult, ToolCall: &c, Text: out, Err: terr}); err != nil {
+				return nil, err
+			}
 		}
 
 		if !e.deps.Execution.Continue(state) {
-			return e.finish(result, transcript, runMessages, resp, state, true), nil
+			return e.finish(result, transcript, runMessages, resp, state, true)
 		}
 	}
 }
 
-func (e *Engine) finish(result *core.RunResult, transcript, runMessages []core.Message, resp *core.Response, state core.LoopState, stopped bool) *core.RunResult {
+func (e *Engine) finish(result *core.RunResult, transcript, runMessages []core.Message, resp *core.Response, state core.LoopState, stopped bool) (*core.RunResult, error) {
 	result.Text = lastAssistantText(transcript)
 	result.Messages = runMessages
 	if resp != nil {
@@ -152,8 +169,10 @@ func (e *Engine) finish(result *core.RunResult, transcript, runMessages []core.M
 	}
 	result.Iterations = state.Iterations
 	result.Stopped = stopped
-	_ = e.emit(core.Event{Type: core.EventRunCompleted, Message: &core.Message{Role: core.RoleAssistant, Content: result.Text}})
-	return result
+	if err := e.emit(core.Event{Type: core.EventRunCompleted, Message: &core.Message{Role: core.RoleAssistant, Content: result.Text}}); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (e *Engine) appendToHistory(ctx context.Context, msg core.Message) {
@@ -208,8 +227,19 @@ func lastAssistantText(transcript []core.Message) string {
 }
 
 func truncateResult(s string, max int) string {
-	if max > 0 && len(s) > max {
-		return s[:max]
+	return truncateUTF8(s, max)
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	s = s[:maxBytes]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
 	}
 	return s
 }

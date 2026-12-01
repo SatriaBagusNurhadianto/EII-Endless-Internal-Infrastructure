@@ -138,13 +138,14 @@ func truncateOldest(t *[]core.Message) bool {
 	if len(msgs) == 0 {
 		return false
 	}
-	if msgs[0].Content == "" {
+	cur := msgs[0].Content
+	if cur == "" {
 		return false
 	}
-	if len(msgs[0].Content) <= 1 {
-		msgs[0].Content = ""
-		return true
+	next := truncateUTF8(cur, len(cur)/2)
+	if len(next) >= len(cur) {
+		next = truncateUTF8(cur, len(cur)-1)
 	}
-	msgs[0].Content = msgs[0].Content[:len(msgs[0].Content)/2]
+	msgs[0].Content = next
 	return true
 }

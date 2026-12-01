@@ -34,8 +34,11 @@ var sleep = func(ctx context.Context, d time.Duration) bool {
 
 const maxBackoff = 30 * time.Second
 
-// call runs provider chain with bounded retry + fallback. See spec §8.2.
-func call(ctx context.Context, providers []provider.Provider, req *core.Request, retry core.RetryPolicy, emit func(core.Event)) (*core.Response, error) {
+// call runs the provider chain with bounded retry + fallback. Request
+// assembly is per provider candidate via buildReq (capability + context limits
+// differ). A provider that cannot accept the request is skipped. emit is called
+// synchronously; an emit error aborts the attempt and is not retried.
+func call(ctx context.Context, providers []provider.Provider, retry core.RetryPolicy, emit func(core.Event) error, buildReq func(provider.Provider) (*core.Request, error)) (*core.Response, error) {
 	attempts := retry.Attempts
 	if attempts <= 0 {
 		attempts = 3
@@ -49,6 +52,11 @@ func call(ctx context.Context, providers []provider.Provider, req *core.Request,
 	for _, p := range providers {
 		if p == nil {
 			continue
+		}
+		req, err := buildReq(p)
+		if err != nil {
+			lastErr = err
+			continue // provider can't accept this request (e.g. context overflow)
 		}
 		for attempt := 1; attempt <= attempts; attempt++ {
 			resp, eventsEmitted, err := complete(ctx, p, req, emit)
@@ -79,21 +87,21 @@ func call(ctx context.Context, providers []provider.Provider, req *core.Request,
 	return nil, lastErr
 }
 
-func complete(ctx context.Context, p provider.Provider, req *core.Request, emit func(core.Event)) (*core.Response, int, error) {
+func complete(ctx context.Context, p provider.Provider, req *core.Request, emit func(core.Event) error) (*core.Response, int, error) {
 	eventsEmitted := 0
 	emitEvent := func(ev core.Event) error {
 		eventsEmitted++
 		if emit != nil {
-			emit(ev)
+			return emit(ev)
 		}
 		return nil
 	}
 
-	capable := p.Capabilities()
-	if capable.Streaming {
+	if p.Capabilities().Streaming {
 		if s, ok := p.(provider.Streamer); ok {
 			var text strings.Builder
 			var calls []core.ToolCall
+			var usage core.Usage
 			err := s.Stream(ctx, req, func(ev core.Event) error {
 				if err := emitEvent(ev); err != nil {
 					return err
@@ -106,12 +114,15 @@ func complete(ctx context.Context, p provider.Provider, req *core.Request, emit 
 						calls = append(calls, *ev.ToolCall)
 					}
 				}
+				if ev.Usage != nil {
+					usage = *ev.Usage
+				}
 				return nil
 			})
 			if err != nil {
 				return nil, eventsEmitted, err
 			}
-			resp := &core.Response{Message: core.Message{Role: core.RoleAssistant, Content: text.String(), ToolCalls: calls}}
+			resp := &core.Response{Message: core.Message{Role: core.RoleAssistant, Content: text.String(), ToolCalls: calls}, Usage: usage}
 			return resp, eventsEmitted, nil
 		}
 	}
@@ -123,13 +134,14 @@ func complete(ctx context.Context, p provider.Provider, req *core.Request, emit 
 	if resp == nil {
 		return nil, eventsEmitted, fmt.Errorf("eii: provider %s returned nil response", p.Name())
 	}
-	// non-streaming: emit one text delta + tool calls
 	if emit != nil {
-		eventsEmitted++
-		emit(core.Event{Type: core.EventTextDelta, Text: resp.Message.Content, Provider: p.Name()})
+		if err := emitEvent(core.Event{Type: core.EventTextDelta, Text: resp.Message.Content, Provider: p.Name()}); err != nil {
+			return nil, eventsEmitted, err
+		}
 		for i := range resp.Message.ToolCalls {
-			eventsEmitted++
-			emit(core.Event{Type: core.EventToolCall, ToolCall: &resp.Message.ToolCalls[i], Provider: p.Name()})
+			if err := emitEvent(core.Event{Type: core.EventToolCall, ToolCall: &resp.Message.ToolCalls[i], Provider: p.Name()}); err != nil {
+				return nil, eventsEmitted, err
+			}
 		}
 	}
 	return resp, eventsEmitted, nil
@@ -150,11 +162,7 @@ func backoffFor(base time.Duration, attempt int) time.Duration {
 	if d > maxBackoff {
 		d = maxBackoff
 	}
-	// ±10% jitter
-	jitter := 0.0
-	if d > 0 {
-		jitter = (rand.Float64()*2 - 1) * 0.1
-	}
+	jitter := (rand.Float64()*2 - 1) * 0.1
 	d = time.Duration(float64(d) * (1 + jitter))
 	if d < 0 {
 		d = 0
