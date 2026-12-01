@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,10 @@ var _ provider.Provider = (*Provider)(nil)
 var _ provider.Streamer = (*Provider)(nil)
 
 const defaultBaseURL = "http://localhost:11434"
+
+// maxFrame bounds a single streaming line/frame. Oversized frames return an
+// error; nothing is truncated or dropped silently.
+const maxFrame = 4 * 1024 * 1024
 
 // Option configures the provider.
 type Option func(*Provider)
@@ -169,9 +174,9 @@ func (p *Provider) checkStatus(resp *http.Response) error {
 type ollamaChatResponse struct {
 	Message ollamaMessage `json:"message"`
 	Done    bool          `json:"done"`
-	// streaming terminal counts
-	PromptEvalCount int `json:"prompt_eval_count"`
-	EvalCount       int `json:"eval_count"`
+	// streaming terminal counts (pointers: absent != zero)
+	PromptEvalCount *int `json:"prompt_eval_count"`
+	EvalCount       *int `json:"eval_count"`
 }
 
 type ollamaMessage struct {
@@ -203,7 +208,14 @@ func (p *Provider) Complete(ctx context.Context, req *core.Request) (*core.Respo
 		return nil, &provider.TransportError{Provider: p.Name(), Err: err}
 	}
 	msg := core.Message{Role: core.RoleAssistant, Content: parsed.Message.Content, ToolCalls: parseToolCalls(parsed.Message.ToolCalls)}
-	usage := core.Usage{PromptTokens: parsed.PromptEvalCount, CompletionTokens: parsed.EvalCount, TotalTokens: parsed.PromptEvalCount + parsed.EvalCount}
+	usage := core.Usage{}
+	if parsed.PromptEvalCount != nil {
+		usage.PromptTokens = *parsed.PromptEvalCount
+	}
+	if parsed.EvalCount != nil {
+		usage.CompletionTokens = *parsed.EvalCount
+	}
+	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	return &core.Response{Message: msg, Usage: usage}, nil
 }
 
@@ -219,9 +231,9 @@ func (p *Provider) Stream(ctx context.Context, req *core.Request, handle func(co
 	}
 
 	var calls []core.ToolCall
-	var usage core.Usage
+	var usage *core.Usage
 	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxFrame)
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -231,8 +243,8 @@ func (p *Provider) Stream(ctx context.Context, req *core.Request, handle func(co
 			continue
 		}
 		var chunk ollamaChatResponse
-		if json.Unmarshal([]byte(line), &chunk) != nil {
-			continue // skip malformed line; do not abort stream
+		if err := json.Unmarshal([]byte(line), &chunk); err != nil {
+			return fmt.Errorf("ollama: malformed NDJSON line: %w", err)
 		}
 		if chunk.Message.Content != "" {
 			if err := handle(core.Event{Type: core.EventTextDelta, Text: chunk.Message.Content, Provider: p.Name()}); err != nil {
@@ -242,13 +254,23 @@ func (p *Provider) Stream(ctx context.Context, req *core.Request, handle func(co
 		if len(chunk.Message.ToolCalls) > 0 {
 			calls = append(calls, parseToolCalls(chunk.Message.ToolCalls)...)
 		}
-		if chunk.Done {
-			usage = core.Usage{PromptTokens: chunk.PromptEvalCount, CompletionTokens: chunk.EvalCount, TotalTokens: chunk.PromptEvalCount + chunk.EvalCount}
+		if chunk.Done && (chunk.PromptEvalCount != nil || chunk.EvalCount != nil) {
+			pt, ec := 0, 0
+			if chunk.PromptEvalCount != nil {
+				pt = *chunk.PromptEvalCount
+			}
+			if chunk.EvalCount != nil {
+				ec = *chunk.EvalCount
+			}
+			usage = &core.Usage{PromptTokens: pt, CompletionTokens: ec, TotalTokens: pt + ec}
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, bufio.ErrTooLong) {
+			return fmt.Errorf("ollama: streaming frame exceeds max %d bytes", maxFrame)
 		}
 		return &provider.TransportError{Provider: p.Name(), Err: err}
 	}
@@ -257,8 +279,10 @@ func (p *Provider) Stream(ctx context.Context, req *core.Request, handle func(co
 			return err
 		}
 	}
-	if err := handle(core.Event{Type: core.EventUsage, Provider: p.Name(), Usage: &usage}); err != nil {
-		return err
+	if usage != nil {
+		if err := handle(core.Event{Type: core.EventUsage, Provider: p.Name(), Usage: usage}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

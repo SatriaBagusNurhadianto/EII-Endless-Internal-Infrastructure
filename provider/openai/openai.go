@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -254,6 +255,9 @@ type streamToolAcc struct {
 	args strings.Builder
 }
 
+// maxFrame bounds a single SSE data frame. Oversized frames return an error.
+const maxFrame = 4 * 1024 * 1024
+
 // Stream implements provider.Streamer (SSE streaming).
 func (p *Provider) Stream(ctx context.Context, req *core.Request, handle func(core.Event) error) error {
 	resp, err := p.post(ctx, p.buildBody(req, true))
@@ -267,10 +271,10 @@ func (p *Provider) Stream(ctx context.Context, req *core.Request, handle func(co
 
 	accs := map[int]*streamToolAcc{}
 	var order []int
-	var usage core.Usage
+	var usage *core.Usage
 
 	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxFrame)
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -285,10 +289,6 @@ func (p *Provider) Stream(ctx context.Context, req *core.Request, handle func(co
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
 			break
-		}
-		var chunk openAIChatResponse
-		if json.Unmarshal([]byte(data), &chunk) != nil {
-			continue // skip malformed event; do not abort stream
 		}
 		// streaming tool calls may arrive in fragments by index
 		var raw struct {
@@ -308,7 +308,9 @@ func (p *Provider) Stream(ctx context.Context, req *core.Request, handle func(co
 			} `json:"choices"`
 			Usage *openAIUsage `json:"usage"`
 		}
-		_ = json.Unmarshal([]byte(data), &raw)
+		if err := json.Unmarshal([]byte(data), &raw); err != nil {
+			return fmt.Errorf("openai: malformed SSE data: %w", err)
+		}
 
 		if len(raw.Choices) > 0 {
 			d := raw.Choices[0].Delta
@@ -335,13 +337,15 @@ func (p *Provider) Stream(ctx context.Context, req *core.Request, handle func(co
 			}
 		}
 		if raw.Usage != nil {
-			usage = core.Usage{PromptTokens: raw.Usage.PromptTokens, CompletionTokens: raw.Usage.CompletionTokens, TotalTokens: raw.Usage.TotalTokens}
+			usage = &core.Usage{PromptTokens: raw.Usage.PromptTokens, CompletionTokens: raw.Usage.CompletionTokens, TotalTokens: raw.Usage.TotalTokens}
 		}
-		_ = chunk
 	}
 	if err := scanner.Err(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, bufio.ErrTooLong) {
+			return fmt.Errorf("openai: streaming frame exceeds max %d bytes", maxFrame)
 		}
 		return &provider.TransportError{Provider: p.Name(), Err: err}
 	}
@@ -353,8 +357,10 @@ func (p *Provider) Stream(ctx context.Context, req *core.Request, handle func(co
 			return err
 		}
 	}
-	if err := handle(core.Event{Type: core.EventUsage, Provider: p.Name(), Usage: &usage}); err != nil {
-		return err
+	if usage != nil {
+		if err := handle(core.Event{Type: core.EventUsage, Provider: p.Name(), Usage: usage}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

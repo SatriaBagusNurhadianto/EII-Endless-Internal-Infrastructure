@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/SatriaBagusNurhadianto/EII-Endless-Internal-Infrastructure/core"
@@ -113,5 +112,4 @@ func TestOllamaModelRequired(t *testing.T) {
 	if _, err := New(); err == nil {
 		t.Fatal("WithModel required")
 	}
-	_ = strings.TrimSpace("")
 }
