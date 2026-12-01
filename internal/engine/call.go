@@ -58,6 +58,10 @@ func call(ctx context.Context, providers []provider.Provider, retry core.RetryPo
 			lastErr = err
 			continue // provider can't accept this request (e.g. context overflow)
 		}
+		if !isCompatible(p, req) {
+			lastErr = fmt.Errorf("eii: provider %s incompatible with request", p.Name())
+			continue // skip; do not drop tools or transform transcript
+		}
 		for attempt := 1; attempt <= attempts; attempt++ {
 			resp, eventsEmitted, err := complete(ctx, p, req, emit)
 			if err == nil {
@@ -145,6 +149,27 @@ func complete(ctx context.Context, p provider.Provider, req *core.Request, emit 
 		}
 	}
 	return resp, eventsEmitted, nil
+}
+
+// isCompatible checks capability + request content. A provider that does not
+// support tool calling cannot accept a request carrying tools or a transcript
+// with tool interactions; it is skipped, not silently transformed.
+func isCompatible(p provider.Provider, req *core.Request) bool {
+	if p.Capabilities().ToolCalling {
+		return true
+	}
+	if len(req.Tools) > 0 {
+		return false
+	}
+	for _, m := range req.Messages {
+		if m.Role == core.RoleTool {
+			return false
+		}
+		if m.Role == core.RoleAssistant && len(m.ToolCalls) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func backoffFor(base time.Duration, attempt int) time.Duration {

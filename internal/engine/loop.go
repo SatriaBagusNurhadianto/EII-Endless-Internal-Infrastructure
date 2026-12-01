@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"unicode/utf8"
 
@@ -35,7 +36,7 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 		if err != nil {
 			e.repair(ctx, pending, err)
 			if emitErr := e.emit(core.Event{Type: core.EventError, Err: err}); emitErr != nil {
-				err = emitErr
+				err = errors.Join(err, emitErr) // preserve original + handler panic
 			}
 		}
 	}()

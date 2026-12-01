@@ -729,7 +729,10 @@ Rules, all load-bearing:
    context truncation) is done per provider candidate using that provider's
    `Capabilities.ToolCalling` and `Capabilities.MaxContext`. A provider that
    cannot accept the request (e.g. context overflow) is skipped; tools are not
-   sent to a provider that does not support tool calling.
+   sent to a provider that does not support tool calling, and a provider
+   without tool-calling support is not used for a transcript containing tool
+   interactions (assistant tool calls / tool results). The transcript is never
+   silently transformed.
 8. Streaming is preferred when available; otherwise `Complete` is used.
 
 ### 8.3 Tool dispatch
@@ -806,8 +809,9 @@ Tool results are truncated to `MaxToolResult` before being appended.
 before `Run` returns a terminal error. It is NOT emitted for retryable provider
 attempts that will be retried, NOT for tool errors that are returned as tool
 messages without failing the run, NOT for event-handler errors. A panic in the
-`EventError` handler is recovered and returned; it does not cause recursive
-`EventError` emission. Similarly, a panic in the `EventRunCompleted` handler is
+`EventError` handler is recovered; the result is
+`errors.Join(originalErr, handlerPanicErr)` — both inspectable via `errors.Is`;
+no recursive `EventError` emission. Similarly, a panic in the `EventRunCompleted` handler is
 recovered and returned, with no recursive emission. Handler panics on any event
 are recovered and returned as an error; no `_ = e.emit` swallowing.
 

@@ -86,7 +86,7 @@ func TestUnknownToolNameFedBack(t *testing.T) {
 	p := &fakeProvider{name: "f", responses: []*core.Response{
 		{Message: core.Message{Role: core.RoleAssistant, ToolCalls: []core.ToolCall{{ID: "1", Name: "nope", Args: []byte(`{}`)}}}},
 		{Message: core.Message{Role: core.RoleAssistant, Content: "ok"}},
-	}}
+	}, caps: core.Capabilities{ToolCalling: true}}
 	e, err := New(Deps{Provider: p, History: hist, Execution: execution.Autonomous(), MaxIterations: 5, Tools: tool.NewRegistry()})
 	if err != nil {
 		t.Fatal(err)
