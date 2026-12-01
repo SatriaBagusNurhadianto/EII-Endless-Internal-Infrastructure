@@ -854,7 +854,7 @@ func TestNewToolTypedExecution(t *testing.T) {
 		}
 		return "ok", nil
 	})
-	out, err := tl.Execute(context.Background(), core.ToolCall{Args: json.RawMessage(`{"path":"a.txt"}`)})
+	out, err := tl.Execute(context.Background(), json.RawMessage(`{"path":"a.txt"}`))
 	if err != nil || out != "ok" || !called {
 		t.Fatalf("out=%q err=%v called=%v", out, err, called)
 	}
@@ -867,7 +867,7 @@ func TestNewToolMissingRequiredArg(t *testing.T) {
 	tl := NewTool("read", "read a file", func(_ context.Context, a readArgs) (string, error) {
 		return "ok", nil
 	})
-	_, err := tl.Execute(context.Background(), core.ToolCall{Args: json.RawMessage(`{}`)})
+	_, err := tl.Execute(context.Background(), json.RawMessage(`{}`))
 	if err == nil {
 		t.Fatal("missing required arg must error")
 	}
