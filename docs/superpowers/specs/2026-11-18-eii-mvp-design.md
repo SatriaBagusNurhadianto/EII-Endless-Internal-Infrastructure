@@ -184,6 +184,7 @@ const (
     EventContextTruncated  EventType = "context_truncated"
     EventRunCompleted      EventType = "run_completed"
     EventError             EventType = "error"
+    EventUsage             EventType = "usage"
 )
 
 // Event is a single struct on purpose: one type, a Type switch, no interface
@@ -196,6 +197,7 @@ type Event struct {
     Message  *Message
     Err      error
     Provider string
+    Usage    *Usage // set when a streaming provider reports usage
 }
 
 type Request struct {
@@ -719,8 +721,16 @@ Rules, all load-bearing:
 5. **Cancellation is never retried.**
 6. **Bounded.** Worst case is `Attempts × (1 + len(Fallbacks))` LLM calls per
    loop turn. Backoff is capped at 30s with jitter to avoid thundering herds and
-   integer overflow.
-7. Streaming is preferred when available; otherwise `Complete` is used.
+   integer overflow. `Attempts` is **total tries per provider, including the
+   first**. On a provider's exhausted attempts (or a non-retryable error), the
+   chain moves to the next provider; a non-retryable error on the last provider
+   returns it.
+7. **Per-provider request assembly.** Request assembly (tool inclusion and
+   context truncation) is done per provider candidate using that provider's
+   `Capabilities.ToolCalling` and `Capabilities.MaxContext`. A provider that
+   cannot accept the request (e.g. context overflow) is skipped; tools are not
+   sent to a provider that does not support tool calling.
+8. Streaming is preferred when available; otherwise `Complete` is used.
 
 ### 8.3 Tool dispatch
 
@@ -774,7 +784,8 @@ if still over budget: return ErrContextOverflow
 
 The system prompt is never dropped or truncated; tool specs are never dropped.
 `ErrContextOverflow` is returned if the system prompt + tool specs alone exceed
-the budget.
+the budget. Content truncation is **UTF-8 safe**: it never splits a code point;
+trailing partial bytes are trimmed.
 
 Tool results are truncated to `MaxToolResult` before being appended.
 
@@ -790,6 +801,20 @@ Tool results are truncated to `MaxToolResult` before being appended.
 - `EventError` before returning an error.
 - `EventRunCompleted` when the loop finishes normally, **including a strategy
   stop**. It is not emitted on failure.
+
+**`EventError` semantics.** `EventError` is emitted exactly once, immediately
+before `Run` returns a terminal error. It is NOT emitted for retryable provider
+attempts that will be retried, NOT for tool errors that are returned as tool
+messages without failing the run, NOT for event-handler errors. A panic in the
+`EventError` handler is recovered and returned; it does not cause recursive
+`EventError` emission. Similarly, a panic in the `EventRunCompleted` handler is
+recovered and returned, with no recursive emission. Handler panics on any event
+are recovered and returned as an error; no `_ = e.emit` swallowing.
+
+**Streaming usage.** A streaming provider may emit `EventUsage` (or any event
+carrying `Usage`) with a final usage payload; the engine captures it into
+`Response.Usage`. If a provider does not report streaming usage, `Usage` is
+**unknown**, not asserted to be zero.
 
 `EventToolCall` is emitted only on the provider path (the model produced a
 call). The engine never re-emits it; execution is reported through

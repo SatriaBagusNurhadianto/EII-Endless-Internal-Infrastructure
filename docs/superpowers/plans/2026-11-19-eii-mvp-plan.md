@@ -1798,3 +1798,16 @@ test.
 
 **Proportion:** the plan is longer than the spec because it carries exact test
 assertions and signatures; the implementation bodies are left to the executor.
+
+
+---
+
+## Phase 2 targeted revision (applied)
+
+- **Event handler panic propagation:** e.emit recovers handler panics -> error; no _ = e.emit swallowing; all events propagate; provider streaming stops on callback error; callback error not retried; transcript repaired; EventError/EventRunCompleted handler panics recovered + returned; no recursive emission.
+- **EventError semantics:** once, terminal only; not retryable attempts, not tool-result errors, not handler errors.
+- **Per-provider request assembly:** call uildReq(p) uses p.Capabilities() (ToolCalling, MaxContext); incompatible providers skipped.
+- **Retry attempts:** Attempts total per provider incl first; worst Attempts x providers.
+- **UTF-8 truncation:** 	runcateUTF8; no split code points; system prompt + tool specs safe; exchange pairing preserved.
+- **Streaming Usage:** core.Event.Usage *core.Usage + EventUsage; captured if reported; unknown != zero.
+- call signature: emit func(core.Event) error, uildReq func(provider.Provider)(*core.Request,error).
