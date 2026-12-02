@@ -189,7 +189,7 @@ func (p *Provider) buildBody(req *core.Request, stream bool) chatRequest {
 
 type openAIChatResponse struct {
 	Choices []openAIChoice `json:"choices"`
-	Usage   openAIUsage    `json:"usage"`
+	Usage   *openAIUsage   `json:"usage"`
 }
 
 type openAIChoice struct {
@@ -244,7 +244,10 @@ func (p *Provider) Complete(ctx context.Context, req *core.Request) (*core.Respo
 		msg = parsed.Choices[0].Message
 	}
 	core_msg := core.Message{Role: core.RoleAssistant, Content: contentStr(msg.Content), ToolCalls: parseToolCalls(msg.ToolCalls)}
-	usage := core.Usage{PromptTokens: parsed.Usage.PromptTokens, CompletionTokens: parsed.Usage.CompletionTokens, TotalTokens: parsed.Usage.TotalTokens}
+	var usage *core.Usage
+	if parsed.Usage != nil {
+		usage = &core.Usage{PromptTokens: parsed.Usage.PromptTokens, CompletionTokens: parsed.Usage.CompletionTokens, TotalTokens: parsed.Usage.TotalTokens}
+	}
 	return &core.Response{Message: core_msg, Usage: usage}, nil
 }
 

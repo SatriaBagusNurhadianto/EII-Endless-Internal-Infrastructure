@@ -105,7 +105,7 @@ func complete(ctx context.Context, p provider.Provider, req *core.Request, emit 
 		if s, ok := p.(provider.Streamer); ok {
 			var text strings.Builder
 			var calls []core.ToolCall
-			var usage core.Usage
+			var usage *core.Usage
 			err := s.Stream(ctx, req, func(ev core.Event) error {
 				if err := emitEvent(ev); err != nil {
 					return err
@@ -119,7 +119,7 @@ func complete(ctx context.Context, p provider.Provider, req *core.Request, emit 
 					}
 				}
 				if ev.Usage != nil {
-					usage = *ev.Usage
+					usage = ev.Usage
 				}
 				return nil
 			})

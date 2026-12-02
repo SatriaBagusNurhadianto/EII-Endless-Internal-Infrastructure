@@ -136,3 +136,33 @@ func TestOpenAIRequired(t *testing.T) {
 		t.Fatal("WithModel required")
 	}
 }
+
+func TestOpenAICompleteUsageSemantics(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		ok   bool
+		want int
+	}{
+		{"nonzero", `{"choices":[{"message":{"content":"x"}}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`, true, 3},
+		{"zero", `{"choices":[{"message":{"content":"x"}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`, true, 0},
+		{"unknown", `{"choices":[{"message":{"content":"x"}}]}`, false, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, c.body) }))
+			defer srv.Close()
+			p, _ := New(WithModel("m"), WithBaseURL(srv.URL))
+			resp, err := p.Complete(context.Background(), &core.Request{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (resp.Usage != nil) != c.ok {
+				t.Fatalf("usage nil-ness=%v ok=%v", resp.Usage, c.ok)
+			}
+			if c.ok && resp.Usage.TotalTokens != c.want {
+				t.Fatalf("total=%d want %d", resp.Usage.TotalTokens, c.want)
+			}
+		})
+	}
+}

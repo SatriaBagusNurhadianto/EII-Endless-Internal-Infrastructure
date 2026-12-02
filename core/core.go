@@ -74,7 +74,7 @@ type Request struct {
 // Response is a provider completion response.
 type Response struct {
 	Message Message
-	Usage   Usage
+	Usage   *Usage // nil = usage unavailable; non-nil zero = reported zero
 }
 
 // Usage reports token accounting from the provider.

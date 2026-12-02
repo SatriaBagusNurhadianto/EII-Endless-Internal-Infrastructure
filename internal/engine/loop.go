@@ -165,8 +165,8 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 func (e *Engine) finish(result *core.RunResult, transcript, runMessages []core.Message, resp *core.Response, state core.LoopState, stopped bool) (*core.RunResult, error) {
 	result.Text = lastAssistantText(transcript)
 	result.Messages = runMessages
-	if resp != nil {
-		result.Usage = resp.Usage
+	if resp != nil && resp.Usage != nil {
+		result.Usage = *resp.Usage
 	}
 	result.Iterations = state.Iterations
 	result.Stopped = stopped

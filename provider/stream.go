@@ -13,6 +13,7 @@ import (
 func CompleteFromStream(ctx context.Context, s Streamer, req *core.Request) (*core.Response, error) {
 	var text strings.Builder
 	var calls []core.ToolCall
+	var usage *core.Usage
 	err := s.Stream(ctx, req, func(ev core.Event) error {
 		switch ev.Type {
 		case core.EventTextDelta:
@@ -22,6 +23,9 @@ func CompleteFromStream(ctx context.Context, s Streamer, req *core.Request) (*co
 				calls = append(calls, *ev.ToolCall)
 			}
 		}
+		if ev.Usage != nil {
+			usage = ev.Usage
+		}
 		return nil
 	})
 	if err != nil {
@@ -29,6 +33,7 @@ func CompleteFromStream(ctx context.Context, s Streamer, req *core.Request) (*co
 	}
 	return &core.Response{
 		Message: core.Message{Role: core.RoleAssistant, Content: text.String(), ToolCalls: calls},
+		Usage:   usage,
 	}, nil
 }
 

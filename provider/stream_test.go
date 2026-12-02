@@ -62,3 +62,36 @@ func TestHeuristicCounterEmptyRequest(t *testing.T) {
 		t.Fatalf("empty request = %d, want 8 (base overhead)", got)
 	}
 }
+
+func TestCompleteFromStreamUsageSemantics(t *testing.T) {
+	// unknown usage -> nil
+	resp, err := CompleteFromStream(context.Background(), scriptedStreamer{events: []core.Event{{Type: core.EventTextDelta, Text: "x"}}}, &core.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Usage != nil {
+		t.Fatalf("unknown usage must be nil, got %+v", resp.Usage)
+	}
+
+	// reported zero -> non-nil zero
+	resp, err = CompleteFromStream(context.Background(), scriptedStreamer{events: []core.Event{
+		{Type: core.EventUsage, Usage: &core.Usage{PromptTokens: 0, CompletionTokens: 0, TotalTokens: 0}},
+	}}, &core.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Usage == nil || resp.Usage.TotalTokens != 0 {
+		t.Fatalf("reported zero usage must be non-nil zero, got %+v", resp.Usage)
+	}
+
+	// reported nonzero
+	resp, err = CompleteFromStream(context.Background(), scriptedStreamer{events: []core.Event{
+		{Type: core.EventUsage, Usage: &core.Usage{PromptTokens: 1, CompletionTokens: 2, TotalTokens: 3}},
+	}}, &core.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Usage == nil || resp.Usage.TotalTokens != 3 {
+		t.Fatalf("nonzero usage = %+v", resp.Usage)
+	}
+}

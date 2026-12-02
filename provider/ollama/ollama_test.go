@@ -113,3 +113,33 @@ func TestOllamaModelRequired(t *testing.T) {
 		t.Fatal("WithModel required")
 	}
 }
+
+func TestOllamaCompleteUsageSemantics(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		ok   bool
+		want int
+	}{
+		{"nonzero", `{"message":{"content":"x"},"done":true,"prompt_eval_count":1,"eval_count":2}`, true, 3},
+		{"zero", `{"message":{"content":"x"},"done":true,"prompt_eval_count":0,"eval_count":0}`, true, 0},
+		{"unknown", `{"message":{"content":"x"},"done":true}`, false, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, c.body) }))
+			defer srv.Close()
+			p, _ := New(WithModel("m"), WithBaseURL(srv.URL))
+			resp, err := p.Complete(context.Background(), &core.Request{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (resp.Usage != nil) != c.ok {
+				t.Fatalf("usage nil-ness=%v ok=%v", resp.Usage, c.ok)
+			}
+			if c.ok && resp.Usage.TotalTokens != c.want {
+				t.Fatalf("total=%d want %d", resp.Usage.TotalTokens, c.want)
+			}
+		})
+	}
+}

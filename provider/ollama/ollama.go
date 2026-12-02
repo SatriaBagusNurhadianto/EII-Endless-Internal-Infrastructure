@@ -208,15 +208,18 @@ func (p *Provider) Complete(ctx context.Context, req *core.Request) (*core.Respo
 		return nil, &provider.TransportError{Provider: p.Name(), Err: err}
 	}
 	msg := core.Message{Role: core.RoleAssistant, Content: parsed.Message.Content, ToolCalls: parseToolCalls(parsed.Message.ToolCalls)}
-	usage := core.Usage{}
-	if parsed.PromptEvalCount != nil {
-		usage.PromptTokens = *parsed.PromptEvalCount
+	if parsed.PromptEvalCount != nil || parsed.EvalCount != nil {
+		pt, ec := 0, 0
+		if parsed.PromptEvalCount != nil {
+			pt = *parsed.PromptEvalCount
+		}
+		if parsed.EvalCount != nil {
+			ec = *parsed.EvalCount
+		}
+		usage := &core.Usage{PromptTokens: pt, CompletionTokens: ec, TotalTokens: pt + ec}
+		return &core.Response{Message: msg, Usage: usage}, nil
 	}
-	if parsed.EvalCount != nil {
-		usage.CompletionTokens = *parsed.EvalCount
-	}
-	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-	return &core.Response{Message: msg, Usage: usage}, nil
+	return &core.Response{Message: msg, Usage: nil}, nil
 }
 
 // Stream implements provider.Streamer (NDJSON streaming).
