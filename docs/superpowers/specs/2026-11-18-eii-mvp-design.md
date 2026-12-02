@@ -209,7 +209,7 @@ type Request struct {
 
 type Response struct {
     Message Message
-    Usage   Usage
+    Usage   *Usage // nil = unavailable; non-nil zero = reported zero
 }
 
 type Usage struct {
@@ -233,7 +233,7 @@ type ToolSpec struct {
 type RunResult struct {
     Text       string
     Messages   []Message // only messages produced by this run (see §8.1)
-    Usage      Usage
+    Usage      *Usage // nil = total unknown; non-nil zero = known zero total
     Iterations int
     Truncated  bool
     // Stopped is true when the loop ended because Execution.Continue returned
@@ -990,3 +990,6 @@ Each phase ships working code, tests, and docs; no placeholders.
 - Doc wording and example polish.
 - `Agent.Close` has an explicit lifecycle contract (§7.7); `engine.Close` is a
   no-op hook for graceful shutdown in MVP.
+
+
+**Usage semantics.** core.Response.Usage, core.Event.Usage, and core.RunResult.Usage are *core.Usage. nil = unavailable; non-nil zero = known zero; non-nil = known. A run's RunResult.Usage is non-nil only if every relevant provider response reported usage; partial aggregation is never presented as a complete total.

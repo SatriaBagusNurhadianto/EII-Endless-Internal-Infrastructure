@@ -102,7 +102,7 @@ type ToolSpec struct {
 type RunResult struct {
 	Text       string
 	Messages   []Message // only messages produced by this run
-	Usage      Usage
+	Usage      *Usage // nil = total usage unknown; non-nil zero = known zero total
 	Iterations int
 	Truncated  bool
 	// Stopped is true when the loop ended because Execution.Continue returned

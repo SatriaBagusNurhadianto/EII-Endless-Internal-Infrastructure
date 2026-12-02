@@ -1811,3 +1811,6 @@ assertions and signatures; the implementation bodies are left to the executor.
 - **UTF-8 truncation:** 	runcateUTF8; no split code points; system prompt + tool specs safe; exchange pairing preserved.
 - **Streaming Usage:** core.Event.Usage *core.Usage + EventUsage; captured if reported; unknown != zero.
 - call signature: emit func(core.Event) error, uildReq func(provider.Provider)(*core.Request,error).
+
+
+- core.Response.Usage, core.Event.Usage, core.RunResult.Usage are *core.Usage. nil=unknown; non-nil zero=known-zero; non-nil=known. Run aggregates RunResult.Usage only if every relevant provider response reports usage.

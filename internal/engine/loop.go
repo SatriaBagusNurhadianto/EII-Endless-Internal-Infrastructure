@@ -62,6 +62,9 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 
 	providers := e.providers()
 
+	var acc usageAcc
+	acc.complete = true
+
 	state := core.LoopState{MaxIterations: e.deps.MaxIterations}
 	seenBatches := make(map[string]bool)
 
@@ -111,6 +114,15 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 			return nil, cerr
 		}
 
+		acc.saw = true
+		if resp.Usage != nil {
+			acc.total.PromptTokens += resp.Usage.PromptTokens
+			acc.total.CompletionTokens += resp.Usage.CompletionTokens
+			acc.total.TotalTokens += resp.Usage.TotalTokens
+		} else {
+			acc.complete = false
+		}
+
 		assistant := resp.Message
 		if assistant.Role == "" {
 			assistant.Role = core.RoleAssistant
@@ -121,7 +133,8 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 
 		calls := assistant.ToolCalls
 		if len(calls) == 0 {
-			return e.finish(result, transcript, runMessages, resp, state, false)
+			result.Usage = totalUsage(&acc)
+			return e.finish(result, transcript, runMessages, state, false)
 		}
 
 		sig := batchSignature(calls)
@@ -157,23 +170,36 @@ func (e *Engine) Run(ctx context.Context, input string) (result *core.RunResult,
 		}
 
 		if !e.deps.Execution.Continue(state) {
-			return e.finish(result, transcript, runMessages, resp, state, true)
+			result.Usage = totalUsage(&acc)
+			return e.finish(result, transcript, runMessages, state, true)
 		}
 	}
 }
 
-func (e *Engine) finish(result *core.RunResult, transcript, runMessages []core.Message, resp *core.Response, state core.LoopState, stopped bool) (*core.RunResult, error) {
+func (e *Engine) finish(result *core.RunResult, transcript, runMessages []core.Message, state core.LoopState, stopped bool) (*core.RunResult, error) {
 	result.Text = lastAssistantText(transcript)
 	result.Messages = runMessages
-	if resp != nil && resp.Usage != nil {
-		result.Usage = *resp.Usage
-	}
 	result.Iterations = state.Iterations
 	result.Stopped = stopped
 	if err := e.emit(core.Event{Type: core.EventRunCompleted, Message: &core.Message{Role: core.RoleAssistant, Content: result.Text}}); err != nil {
 		return nil, err
 	}
 	return result, nil
+}
+
+// usageAcc accumulates usage across all provider responses in a run.
+type usageAcc struct {
+	total    core.Usage
+	complete bool
+	saw      bool
+}
+
+// totalUsage returns non-nil only if every relevant response reported usage.
+func totalUsage(acc *usageAcc) *core.Usage {
+	if acc.saw && acc.complete {
+		return &acc.total
+	}
+	return nil
 }
 
 func (e *Engine) appendToHistory(ctx context.Context, msg core.Message) {
