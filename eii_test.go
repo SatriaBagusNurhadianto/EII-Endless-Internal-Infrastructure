@@ -214,3 +214,46 @@ func TestCloseDuringActiveRun(t *testing.T) {
 	// Close does not cancel; run already admitted
 	_ = a.Close()
 }
+
+func TestCloseVsRunAdmissionOrdering(t *testing.T) {
+	// Ordering A: Run admitted before Close proceeds.
+	bp := &blockingProvider{started: make(chan struct{}), release: make(chan struct{})}
+	a, _ := NewAgent(WithProvider(bp))
+	done := make(chan error, 1)
+	go func() { _, err := a.Run(context.Background(), "hi"); done <- err }()
+	<-bp.started
+	_ = a.Close() // Close after admission; must not cancel
+	close(bp.release)
+	if err := <-done; err != nil {
+		t.Fatalf("admitted Run must complete, err=%v", err)
+	}
+
+	// Ordering B: Run not admitted when closed -> ErrAgentClosed.
+	a2, _ := NewAgent(WithProvider(&fakeProvider{name: "f"}))
+	_ = a2.Close()
+	if _, err := a2.Run(context.Background(), "hi"); !errors.Is(err, core.ErrAgentClosed) {
+		t.Fatalf("not-admitted Run after close err=%v, want ErrAgentClosed", err)
+	}
+}
+
+func TestCloseWhileRunWaitingSemaphore(t *testing.T) {
+	bp := &blockingProvider{started: make(chan struct{}), release: make(chan struct{})}
+	a, _ := NewAgent(WithProvider(bp))
+	// occupy the semaphore
+	occupied := make(chan struct{})
+	go func() { _, _ = a.Run(context.Background(), "first"); close(occupied) }()
+	<-bp.started
+
+	// a second Run waiting on semaphore
+	second := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _, err := a.Run(ctx, "second"); second <- err }()
+	time.Sleep(10 * time.Millisecond)
+	cancel() // cancel while waiting
+	if err := <-second; !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting Run cancellation err=%v", err)
+	}
+	close(bp.release)
+	<-occupied
+}
+
